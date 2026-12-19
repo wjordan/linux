@@ -9085,6 +9085,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int 
 	} else if (unlikely(READ_ONCE(sync_batch_ns)) &&
 		   (wake_flags & WF_SYNC) &&
 		   (wake_flags & WF_TTWU) && p->in_pipe_refill &&
+		   rq->nr_running == 2 &&
 		   pse == &p->se && se == &donor->se) {
 		u64 delta = se->sum_exec_runtime - se->prev_sum_exec_runtime;
 		u64 threshold = READ_ONCE(sync_batch_ns);
