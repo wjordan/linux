@@ -798,6 +798,7 @@ static vm_fault_t ext4_dax_fault(struct vm_fault *vmf)
 static const struct vm_operations_struct ext4_dax_vm_ops = {
 	.fault		= ext4_dax_fault,
 	.huge_fault	= ext4_dax_huge_fault,
+	.map_pages	= dax_map_pages,
 	.page_mkwrite	= ext4_dax_fault,
 	.pfn_mkwrite	= ext4_dax_fault,
 };

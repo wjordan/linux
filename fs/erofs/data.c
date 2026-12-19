@@ -430,6 +430,7 @@ static vm_fault_t erofs_dax_fault(struct vm_fault *vmf)
 static const struct vm_operations_struct erofs_dax_vm_ops = {
 	.fault		= erofs_dax_fault,
 	.huge_fault	= erofs_dax_huge_fault,
+	.map_pages	= dax_map_pages,
 };
 
 static int erofs_file_mmap_prepare(struct vm_area_desc *desc)

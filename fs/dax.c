@@ -26,6 +26,8 @@
 #include <linux/rmap.h>
 #include <asm/pgalloc.h>
 
+#include "../mm/internal.h"
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/fs_dax.h>
 
@@ -2087,6 +2089,93 @@ vm_fault_t dax_iomap_fault(struct vm_fault *vmf, unsigned int order,
 		return VM_FAULT_FALLBACK;
 }
 EXPORT_SYMBOL_GPL(dax_iomap_fault);
+
+/**
+ * dax_map_pages - map established DAX entries around a read fault
+ * @vmf: The description of the fault
+ * @start_pgoff: First file offset to map
+ * @end_pgoff: Last file offset to map
+ *
+ * ->map_pages() for DAX files. There is no page cache to map from, but the
+ * mapping remembers the pfn behind every offset faulted so far, so a read
+ * fault can install its neighbours without a block lookup and an exception
+ * each. Only unlocked, block-backed PTE entries are mapped. Everything else,
+ * including the faulting offset if it has no such entry, is left to ->fault().
+ */
+vm_fault_t dax_map_pages(struct vm_fault *vmf, pgoff_t start_pgoff,
+			 pgoff_t end_pgoff)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct address_space *mapping = vma->vm_file->f_mapping;
+	XA_STATE(xas, &mapping->i_pages, start_pgoff);
+	pgoff_t last_pgoff = start_pgoff;
+	loff_t size;
+	unsigned long addr, rss = 0;
+	vm_fault_t ret = 0;
+	void *entry;
+
+	/* Like ->fault(), keep truncate and hole punch away. Never sleep here. */
+	if (!filemap_invalidate_trylock_shared(mapping))
+		return 0;
+
+	size = i_size_read(mapping->host);
+	if (!size)
+		goto out;
+	end_pgoff = min(end_pgoff, (pgoff_t)((size - 1) >> PAGE_SHIFT));
+
+	if (pmd_trans_huge(*vmf->pmd)) {
+		ret = VM_FAULT_NOPAGE;
+		goto out;
+	}
+	if (pmd_none(*vmf->pmd) && vmf->prealloc_pte)
+		pmd_install(vma->vm_mm, vmf->pmd, &vmf->prealloc_pte);
+
+	addr = vma->vm_start + ((start_pgoff - vma->vm_pgoff) << PAGE_SHIFT);
+	vmf->pte = pte_offset_map_lock(vma->vm_mm, vmf->pmd, addr, &vmf->ptl);
+	if (!vmf->pte)
+		goto out;
+
+	/*
+	 * An entry must be locked before it is replaced or removed, and that
+	 * takes the i_pages lock. Holding it from the check to the PTE install
+	 * means a later invalidation finds the PTE and unmaps it.
+	 */
+	xas_lock_irq(&xas);
+	xas_for_each(&xas, entry, end_pgoff) {
+		struct page *page;
+
+		if (!xa_is_value(entry) ||
+		    (xa_to_value(entry) &
+		     (DAX_LOCKED | DAX_PMD | DAX_ZERO_PAGE | DAX_EMPTY)))
+			continue;
+
+		page = pfn_to_page(dax_to_pfn(entry));
+		if (PageHWPoison(page))
+			continue;
+
+		addr += (xas.xa_index - last_pgoff) << PAGE_SHIFT;
+		vmf->pte += xas.xa_index - last_pgoff;
+		last_pgoff = xas.xa_index;
+
+		/* Leave populated PTEs and PTE markers to ->fault(). */
+		if (!pte_none(ptep_get(vmf->pte)))
+			continue;
+
+		/* An unmapped DAX page is idle at refcount zero. */
+		folio_ref_inc(page_folio(page));
+		set_pte_range(vmf, page_folio(page), page, 1, addr);
+		rss++;
+		if (addr == vmf->address)
+			ret = VM_FAULT_NOPAGE;
+	}
+	xas_unlock_irq(&xas);
+	add_mm_counter(vma->vm_mm, MM_FILEPAGES, rss);
+	pte_unmap_unlock(vmf->pte, vmf->ptl);
+out:
+	filemap_invalidate_unlock_shared(mapping);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(dax_map_pages);
 
 /*
  * dax_insert_pfn_mkwrite - insert PTE or PMD entry into page tables
