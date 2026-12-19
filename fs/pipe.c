@@ -583,7 +583,11 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		if (was_empty)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+		/* Defer only if even an empty pipe cannot finish this write. */
+		current->in_pipe_refill = ret > 0 &&
+			iov_iter_count(from) > (size_t)READ_ONCE(pipe->max_usage) << PAGE_SHIFT;
 		wait_event_interruptible_exclusive(pipe->wr_wait, pipe_writable(pipe));
+		current->in_pipe_refill = 0;
 		mutex_lock(&pipe->mutex);
 		pipe->wr_hysteresis = false;
 		was_empty = pipe_is_empty(pipe);
