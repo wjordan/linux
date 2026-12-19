@@ -59,6 +59,15 @@
 #include "autogroup.h"
 
 /*
+ * Bounded WF_SYNC preemption deferral window in nanoseconds (0 = disabled).
+ * Allows a synchronous consumer/producer to drain its buffer before yielding
+ * without enabling global NEXT_BUDDY on non-sync wakeups.
+ */
+static unsigned int sync_batch_ns __read_mostly;
+module_param(sync_batch_ns, uint, 0600);
+MODULE_PARM_DESC(sync_batch_ns, "Defer WF_SYNC wakeup preemption until current runs this many ns");
+
+/*
  * The initial- and re-scaling of tunables is configurable
  *
  * Options are:
@@ -9073,6 +9082,23 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int 
 		 */
 		if (wake_flags & WF_SYNC)
 			preempt_action = preempt_sync(rq, wake_flags, pse, se);
+	} else if (unlikely(READ_ONCE(sync_batch_ns)) &&
+		   (wake_flags & WF_SYNC) &&
+		   (wake_flags & WF_TTWU)) {
+		u64 delta = se->sum_exec_runtime - se->prev_sum_exec_runtime;
+		u64 threshold = READ_ONCE(sync_batch_ns);
+
+		/*
+		 * Defer wakeup preemption while current is within its slice
+		 * and under sync_batch_ns; nominate pse so PICK_BUDDY runs it
+		 * immediately when current blocks. Uses sum_exec_runtime delta
+		 * because update_curr() above already reset se->exec_start.
+		 */
+		if (delta < threshold &&
+		    vruntime_cmp(se->vruntime, "<", se->deadline)) {
+			set_preempt_buddy(cfs_rq, wake_flags, pse, se);
+			preempt_action = PREEMPT_WAKEUP_NONE;
+		}
 	}
 
 	switch (preempt_action) {
