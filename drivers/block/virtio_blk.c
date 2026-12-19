@@ -41,6 +41,10 @@ static unsigned int poll_queues;
 module_param(poll_queues, uint, 0644);
 MODULE_PARM_DESC(poll_queues, "The number of dedicated virtqueues for polling I/O");
 
+static bool sync_drain __read_mostly;
+module_param(sync_drain, bool, 0600);
+MODULE_PARM_DESC(sync_drain, "Check for synchronous completions after notify");
+
 static int major;
 static DEFINE_IDA(vd_index_ida);
 
@@ -374,18 +378,43 @@ static void virtblk_done(struct virtqueue *vq)
 	spin_unlock_irqrestore(&vblk->vqs[qid].lock, flags);
 }
 
+/*
+ * Some transports complete the request before notify returns. Mask the
+ * callback while holding the queue lock and reuse the interrupt path's
+ * drain and rearm loop, including its check for late completions. Another
+ * notifier may rearm first, in which case a redundant interrupt is safe.
+ * Polled queues have no callback and keep their own completion path.
+ */
+static bool virtblk_prepare_notify(struct virtqueue *vq, bool *drain)
+{
+	if (!virtqueue_kick_prepare(vq))
+		return false;
+	if (READ_ONCE(sync_drain) && vq->callback) {
+		virtqueue_disable_cb(vq);
+		*drain = true;
+	}
+	return true;
+}
+
+static void virtblk_notify(struct virtqueue *vq, bool drain)
+{
+	virtqueue_notify(vq);
+	if (drain)
+		virtblk_done(vq);
+}
+
 static void virtio_commit_rqs(struct blk_mq_hw_ctx *hctx)
 {
 	struct virtio_blk *vblk = hctx->queue->queuedata;
 	struct virtio_blk_vq *vq = &vblk->vqs[hctx->queue_num];
-	bool kick;
+	bool kick, drain = false;
 
 	spin_lock_irq(&vq->lock);
-	kick = virtqueue_kick_prepare(vq->vq);
+	kick = virtblk_prepare_notify(vq->vq, &drain);
 	spin_unlock_irq(&vq->lock);
 
 	if (kick)
-		virtqueue_notify(vq->vq);
+		virtblk_notify(vq->vq, drain);
 }
 
 static blk_status_t virtblk_fail_to_queue(struct request *req, int rc)
@@ -431,7 +460,7 @@ static blk_status_t virtio_queue_rq(struct blk_mq_hw_ctx *hctx,
 	struct virtblk_req *vbr = blk_mq_rq_to_pdu(req);
 	unsigned long flags;
 	int qid = hctx->queue_num;
-	bool notify = false;
+	bool notify = false, drain = false;
 	blk_status_t status;
 	int err;
 
@@ -453,12 +482,12 @@ static blk_status_t virtio_queue_rq(struct blk_mq_hw_ctx *hctx,
 		return virtblk_fail_to_queue(req, err);
 	}
 
-	if (bd->last && virtqueue_kick_prepare(vblk->vqs[qid].vq))
+	if (bd->last && virtblk_prepare_notify(vblk->vqs[qid].vq, &drain))
 		notify = true;
 	spin_unlock_irqrestore(&vblk->vqs[qid].lock, flags);
 
 	if (notify)
-		virtqueue_notify(vblk->vqs[qid].vq);
+		virtblk_notify(vblk->vqs[qid].vq, drain);
 	return BLK_STS_OK;
 }
 
@@ -475,7 +504,7 @@ static void virtblk_add_req_batch(struct virtio_blk_vq *vq,
 {
 	struct request *req;
 	unsigned long flags;
-	bool kick;
+	bool kick, drain = false;
 
 	spin_lock_irqsave(&vq->lock, flags);
 
@@ -491,11 +520,11 @@ static void virtblk_add_req_batch(struct virtio_blk_vq *vq,
 		}
 	}
 
-	kick = virtqueue_kick_prepare(vq->vq);
+	kick = virtblk_prepare_notify(vq->vq, &drain);
 	spin_unlock_irqrestore(&vq->lock, flags);
 
 	if (kick)
-		virtqueue_notify(vq->vq);
+		virtblk_notify(vq->vq, drain);
 }
 
 static void virtio_queue_rqs(struct rq_list *rqlist)
