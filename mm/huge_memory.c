@@ -40,6 +40,7 @@
 #include <linux/pgalloc_tag.h>
 #include <linux/pagewalk.h>
 #include <linux/cleanup.h>
+#include <linux/moduleparam.h>
 
 #include <asm/tlb.h>
 #include <asm/pgalloc.h>
@@ -74,6 +75,8 @@ static unsigned long deferred_split_count(struct shrinker *shrink,
 static unsigned long deferred_split_scan(struct shrinker *shrink,
 					 struct shrink_control *sc);
 static bool split_underused_thp = true;
+bool thp_clear_on_exec __read_mostly;
+core_param(thp_clear_on_exec, thp_clear_on_exec, bool, 0);
 
 static atomic_t huge_zero_refcount;
 static DEFINE_SPINLOCK(huge_zero_lock);
@@ -533,6 +536,28 @@ static ssize_t split_underused_thp_store(struct kobject *kobj,
 static struct kobj_attribute split_underused_thp_attr = __ATTR(
 	shrink_underused, 0644, split_underused_thp_show, split_underused_thp_store);
 
+static ssize_t clear_on_exec_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(thp_clear_on_exec));
+}
+
+static ssize_t clear_on_exec_store(struct kobject *kobj,
+				   struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	bool val;
+	int err = kstrtobool(buf, &val);
+
+	if (err < 0)
+		return err;
+
+	WRITE_ONCE(thp_clear_on_exec, val);
+	return count;
+}
+
+static struct kobj_attribute clear_on_exec_attr = __ATTR_RW(clear_on_exec);
+
 static struct attribute *hugepage_attr[] = {
 	&enabled_attr.attr,
 	&defrag_attr.attr,
@@ -542,6 +567,7 @@ static struct attribute *hugepage_attr[] = {
 	&shmem_enabled_attr.attr,
 #endif
 	&split_underused_thp_attr.attr,
+	&clear_on_exec_attr.attr,
 	NULL,
 };
 

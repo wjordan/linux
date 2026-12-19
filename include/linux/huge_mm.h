@@ -181,6 +181,12 @@ extern unsigned long transparent_hugepage_flags;
 extern unsigned long huge_anon_orders_always;
 extern unsigned long huge_anon_orders_madvise;
 extern unsigned long huge_anon_orders_inherit;
+extern bool thp_clear_on_exec;
+
+static inline bool transparent_hugepage_clear_on_exec(void)
+{
+	return READ_ONCE(thp_clear_on_exec);
+}
 
 static inline bool hugepage_global_enabled(void)
 {
@@ -550,6 +556,11 @@ static inline unsigned long thp_vma_allowable_orders(struct vm_area_struct *vma,
 }
 
 #define transparent_hugepage_flags 0UL
+
+static inline bool transparent_hugepage_clear_on_exec(void)
+{
+	return false;
+}
 
 #define thp_get_unmapped_area	NULL
 
