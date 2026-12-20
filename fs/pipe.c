@@ -113,12 +113,10 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
 
 static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
 {
-	for (int i = 0; i < ARRAY_SIZE(pipe->tmp_page); i++) {
-		if (pipe->tmp_page[i]) {
-			struct page *page = pipe->tmp_page[i];
-			pipe->tmp_page[i] = NULL;
-			return page;
-		}
+	if (pipe->nr_tmp_pages) {
+		struct page *page = pipe->tmp_page[--pipe->nr_tmp_pages];
+		pipe->tmp_page[pipe->nr_tmp_pages] = NULL;
+		return page;
 	}
 
 	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
@@ -127,13 +125,9 @@ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
 static void anon_pipe_put_page(struct pipe_inode_info *pipe,
 			       struct page *page)
 {
-	if (page_count(page) == 1) {
-		for (int i = 0; i < ARRAY_SIZE(pipe->tmp_page); i++) {
-			if (!pipe->tmp_page[i]) {
-				pipe->tmp_page[i] = page;
-				return;
-			}
-		}
+	if (page_count(page) == 1 && pipe->nr_tmp_pages < ARRAY_SIZE(pipe->tmp_page)) {
+		pipe->tmp_page[pipe->nr_tmp_pages++] = page;
+		return;
 	}
 
 	put_page(page);
@@ -357,8 +351,25 @@ anon_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 			}
 
 			if (!buf->len) {
-				wake_writer |= pipe_full(head, tail, pipe->max_usage);
+				bool was_full = pipe_full(head, tail, pipe->max_usage);
 				tail = pipe_update_tail(pipe, buf, tail);
+				if (was_full) {
+					if (!pipe->poll_usage && pipe->wr_hysteresis &&
+					    pipe->max_usage >= 4) {
+						if (pipe_occupancy(head, tail) <= pipe->max_usage / 2) {
+							pipe->wr_hysteresis = false;
+							wake_writer = true;
+						}
+					} else {
+						pipe->wr_hysteresis = false;
+						wake_writer = true;
+					}
+				} else if (pipe->wr_hysteresis &&
+					   (pipe->poll_usage ||
+					    pipe_occupancy(head, tail) <= pipe->max_usage / 2)) {
+					pipe->wr_hysteresis = false;
+					wake_writer = true;
+				}
 			}
 			total_len -= chars;
 			if (!total_len)
@@ -566,12 +577,15 @@ anon_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 		 * after waiting we need to re-check whether the pipe
 		 * become empty while we dropped the lock.
 		 */
+		pipe->wr_hysteresis = !pipe->poll_usage && pipe->max_usage >= 4 &&
+				      iov_iter_count(from) >= ((size_t)pipe->max_usage / 2) * PAGE_SIZE;
 		mutex_unlock(&pipe->mutex);
 		if (was_empty)
 			wake_up_interruptible_sync_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
 		kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
 		wait_event_interruptible_exclusive(pipe->wr_wait, pipe_writable(pipe));
 		mutex_lock(&pipe->mutex);
+		pipe->wr_hysteresis = false;
 		was_empty = pipe_is_empty(pipe);
 		wake_next_writer = true;
 	}
@@ -860,10 +874,9 @@ void free_pipe_info(struct pipe_inode_info *pipe)
 	if (pipe->watch_queue)
 		put_watch_queue(pipe->watch_queue);
 #endif
-	for (i = 0; i < ARRAY_SIZE(pipe->tmp_page); i++) {
-		if (pipe->tmp_page[i])
-			__free_page(pipe->tmp_page[i]);
-	}
+	for (i = 0; i < pipe->nr_tmp_pages; i++)
+		__free_page(pipe->tmp_page[i]);
+	pipe->nr_tmp_pages = 0;
 	kfree(pipe->bufs);
 	kfree(pipe);
 }
