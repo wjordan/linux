@@ -2518,6 +2518,8 @@ static int mpage_map_and_submit_extent(handle_t *handle,
 			if (err == -ENOSPC)
 				ext4_print_free_blocks(inode);
 		invalidate_dirty_pages:
+			/* The caller drops these pages, so let syncfs() report it. */
+			mapping_set_error(inode->i_mapping, err);
 			*give_up_on_write = true;
 			return err;
 		}
