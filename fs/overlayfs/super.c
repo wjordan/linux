@@ -1170,6 +1170,13 @@ static int ovl_get_layers(struct super_block *sb, struct ovl_fs *ofs,
 		ofs->xino_mode = 0;
 	} else if (ofs->config.xino == OVL_XINO_OFF) {
 		ofs->xino_mode = -1;
+	} else if (ofs->xino_mode < 0 && ofs->config.xino == OVL_XINO_ON) {
+		/*
+		 * Put fsid just above 32-bit inode numbers instead of in the
+		 * top bits, so st_ino stays exact in a double. Larger lower
+		 * inode numbers use the overflow range.
+		 */
+		ofs->xino_mode = BITS_PER_LONG - 32;
 	} else if (ofs->xino_mode < 0) {
 		/*
 		 * This is a roundup of number of bits needed for encoding
