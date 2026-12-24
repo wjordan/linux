@@ -1019,6 +1019,8 @@ static int ovl_dir_fsync(struct file *file, loff_t start, loff_t end,
 	err = ovl_sync_status(OVL_FS(file_inode(file)->i_sb));
 	if (err <= 0)
 		return err;
+	if (ovl_fsync_held(OVL_FS(file_inode(file)->i_sb)))
+		return 0;
 
 	realfile = ovl_dir_real_file(file, true);
 	err = PTR_ERR_OR_ZERO(realfile);

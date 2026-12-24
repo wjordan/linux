@@ -453,6 +453,8 @@ static int ovl_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	ret = ovl_sync_status(OVL_FS(file_inode(file)->i_sb));
 	if (ret <= 0)
 		return ret;
+	if (ovl_fsync_held(OVL_FS(file_inode(file)->i_sb)))
+		return 0;
 
 	/* Don't sync lower file for fear of receiving EROFS error */
 	type = ovl_path_type(dentry);

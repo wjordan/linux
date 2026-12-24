@@ -1294,6 +1294,7 @@ static void ext4_put_super(struct super_block *sb)
 	 * BUG_ON.
 	 */
 	ext4_unregister_sysfs(sb);
+	bdev_clear_flag(sb->s_bdev, BD_HOLD_SYNC);
 
 	if (___ratelimit(&ext4_mount_msg_ratelimit, "EXT4-fs unmount"))
 		ext4_msg(sb, KERN_INFO, "unmounting filesystem %pU.",

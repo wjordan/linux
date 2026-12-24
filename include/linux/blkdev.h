@@ -799,6 +799,11 @@ static inline void bdev_clear_flag(struct block_device *bdev, unsigned flag)
 	atomic_andnot(flag, &bdev->__bd_flags);
 }
 
+static inline bool sb_sync_held(const struct super_block *sb)
+{
+	return sb->s_bdev && bdev_test_flag(sb->s_bdev, BD_HOLD_SYNC);
+}
+
 static inline bool get_disk_ro(struct gendisk *disk)
 {
 	return bdev_test_flag(disk->part0, BD_READ_ONLY) ||

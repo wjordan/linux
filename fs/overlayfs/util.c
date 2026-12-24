@@ -4,6 +4,7 @@
  * Copyright (C) 2016 Red Hat, Inc.
  */
 
+#include <linux/blkdev.h>
 #include <linux/fs.h>
 #include <linux/mount.h>
 #include <linux/slab.h>
@@ -1514,6 +1515,14 @@ int ovl_sync_status(struct ovl_fs *ofs)
 		return 0;
 
 	return errseq_check(&mnt->mnt_sb->s_wb_err, ofs->errseq);
+}
+
+/* True while fsync() may leave upper data to background writeback. */
+bool ovl_fsync_held(struct ovl_fs *ofs)
+{
+	struct vfsmount *mnt = ovl_upper_mnt(ofs);
+
+	return mnt && sb_sync_held(mnt->mnt_sb);
 }
 
 /*

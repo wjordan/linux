@@ -1299,7 +1299,8 @@ void sync_bdevs(bool wait)
 		bdev = I_BDEV(inode);
 
 		mutex_lock(&bdev->bd_disk->open_mutex);
-		if (!atomic_read(&bdev->bd_openers)) {
+		if (!atomic_read(&bdev->bd_openers) ||
+		    bdev_test_flag(bdev, BD_HOLD_SYNC)) {
 			; /* skip */
 		} else if (wait) {
 			/*

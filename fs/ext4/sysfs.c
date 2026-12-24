@@ -40,6 +40,7 @@ typedef enum {
 	attr_pointer_string,
 	attr_pointer_atomic,
 	attr_journal_task,
+	attr_hold_sync,
 } attr_id_t;
 
 typedef enum {
@@ -130,6 +131,29 @@ static ssize_t trigger_test_error(struct ext4_sb_info *sbi,
 	return count;
 }
 
+/*
+ * While set, fsync() through overlayfs and sync() return without waiting for
+ * this device. syncfs(), O_SYNC, freeze and unmount are not affected. Only init
+ * may change it: init has to clear it and call syncfs() before anything relies
+ * on the device's contents.
+ */
+static ssize_t hold_sync_store(struct ext4_sb_info *sbi,
+			       const char *buf, size_t count)
+{
+	struct block_device *bdev = sbi->s_sb->s_bdev;
+	bool hold;
+
+	if (!is_global_init(current))
+		return -EPERM;
+	if (kstrtobool(buf, &hold))
+		return -EINVAL;
+	if (hold)
+		bdev_set_flag(bdev, BD_HOLD_SYNC);
+	else
+		bdev_clear_flag(bdev, BD_HOLD_SYNC);
+	return count;
+}
+
 static ssize_t journal_task_show(struct ext4_sb_info *sbi, char *buf)
 {
 	if (!sbi->s_journal)
@@ -209,6 +233,7 @@ EXT4_ATTR_FUNC(delayed_allocation_blocks, 0444);
 EXT4_ATTR_FUNC(session_write_kbytes, 0444);
 EXT4_ATTR_FUNC(lifetime_write_kbytes, 0444);
 EXT4_ATTR_FUNC(reserved_clusters, 0644);
+EXT4_ATTR_FUNC(hold_sync, 0200);
 EXT4_ATTR_FUNC(sra_exceeded_retry_limit, 0444);
 
 EXT4_ATTR_OFFSET(inode_readahead_blks, 0644, inode_readahead,
@@ -265,6 +290,7 @@ static struct attribute *ext4_attrs[] = {
 	ATTR_LIST(session_write_kbytes),
 	ATTR_LIST(lifetime_write_kbytes),
 	ATTR_LIST(reserved_clusters),
+	ATTR_LIST(hold_sync),
 	ATTR_LIST(sra_exceeded_retry_limit),
 	ATTR_LIST(inode_readahead_blks),
 	ATTR_LIST(inode_goal),
@@ -517,6 +543,8 @@ static ssize_t ext4_attr_store(struct kobject *kobj,
 		return reserved_clusters_store(sbi, buf, len);
 	case attr_inode_readahead:
 		return inode_readahead_blks_store(sbi, buf, len);
+	case attr_hold_sync:
+		return hold_sync_store(sbi, buf, len);
 	case attr_trigger_test_error:
 		return trigger_test_error(sbi, buf, len);
 	default:

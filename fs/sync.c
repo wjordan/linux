@@ -71,16 +71,22 @@ int sync_filesystem(struct super_block *sb)
 }
 EXPORT_SYMBOL(sync_filesystem);
 
+static void find_held_sb(struct super_block *sb, void *arg)
+{
+	if (sb_sync_held(sb))
+		*(bool *)arg = true;
+}
+
 static void sync_inodes_one_sb(struct super_block *sb, void *arg)
 {
-	if (!sb_rdonly(sb))
+	if (!sb_rdonly(sb) && !sb_sync_held(sb))
 		sync_inodes_sb(sb);
 }
 
 static void sync_fs_one_sb(struct super_block *sb, void *arg)
 {
 	if (!sb_rdonly(sb) && !(sb->s_iflags & SB_I_SKIP_SYNC) &&
-	    sb->s_op->sync_fs)
+	    !sb_sync_held(sb) && sb->s_op->sync_fs)
 		sb->s_op->sync_fs(sb, *(int *)arg);
 }
 
@@ -97,8 +103,12 @@ static void sync_fs_one_sb(struct super_block *sb, void *arg)
 void ksys_sync(void)
 {
 	int nowait = 0, wait = 1;
+	bool held = false;
 
-	wakeup_flusher_threads(WB_REASON_SYNC);
+	/* The flushers would start writeback on a held device as well. */
+	iterate_supers(find_held_sb, &held);
+	if (!held)
+		wakeup_flusher_threads(WB_REASON_SYNC);
 	iterate_supers(sync_inodes_one_sb, NULL);
 	iterate_supers(sync_fs_one_sb, &nowait);
 	iterate_supers(sync_fs_one_sb, &wait);
